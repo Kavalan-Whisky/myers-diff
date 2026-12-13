@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Myers Diff 演算法視覺化</title>
+<style>
+:root{--bg:#f7f4ec;--panel:#fffdf7;--line:#ddd3bd;--txt:#26221a;--mut:#6f675a;--blu:#1d5fae;--grn:#1a7f37;--red:#c0392b;--amb:#b7791f;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;line-height:1.55}
+header{padding:20px 16px 6px;max-width:1180px;margin:auto}
+h1{margin:0;font-size:clamp(1.4rem,4vw,2.1rem)}h1 .m{color:var(--blu)}
+.sub{color:var(--mut);max-width:78ch}
+main{max-width:1180px;margin:auto;padding:10px 16px 30px;display:grid;gap:14px}
+@media(min-width:920px){main{grid-template-columns:1fr 1fr}.wide{grid-column:1/-1}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+.card h2{margin:0 0 10px;font-size:1.05rem}
+textarea{width:100%;min-height:150px;border:1px solid var(--line);border-radius:8px;padding:10px;font-family:var(--mono);font-size:.9rem;line-height:1.5;resize:vertical;background:#fff}
+label{font-weight:700;display:block;margin:6px 0 4px}
+button,select{font:inherit;border-radius:8px;border:1px solid var(--line);background:#fff;padding:7px 12px;cursor:pointer}
+button:hover{border-color:var(--blu)}button.on{background:var(--blu);color:#fff;border-color:var(--blu)}
+button.primary{background:var(--blu);color:#fff;border-color:var(--blu);font-weight:700}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+input[type=range]{flex:1;min-width:140px}
+canvas{width:100%;height:auto;background:#fff;border:1px solid var(--line);border-radius:8px}
+pre{font-family:var(--mono);font-size:.86rem;line-height:1.5;overflow:auto;margin:0}
+.diffbox{border:1px solid var(--line);border-radius:8px;overflow:auto;background:#fff;max-height:420px}
+.diffbox pre{padding:10px}
+.ln{display:block;padding:0 6px;border-radius:3px;white-space:pre-wrap;word-break:break-all}
+.ln.add{background:#e6ffec;color:#116329}.ln.del{background:#ffebe9;color:#82071e}
+.ln.ctx{color:#444}.ln.hdr{background:#ddf4ff;color:#0550ae;font-weight:700}
+.stats{display:flex;flex-wrap:wrap;gap:8px}
+.stat{border:1px solid var(--line);border-radius:8px;padding:8px 12px;background:#fff;min-width:96px}
+.stat b{display:block;font-size:1.25rem}.stat span{color:var(--mut);font-size:.8rem}
+.mut{color:var(--mut);font-size:.88rem}code{font-family:var(--mono);color:var(--blu)}
+.legend span{display:inline-block;margin-right:14px;font-size:.88rem}
+.sw{display:inline-block;width:22px;height:4px;vertical-align:middle;margin-right:5px;border-radius:2px}
+footer{max-width:1180px;margin:auto;padding:0 16px 28px;color:var(--mut);font-size:.85rem}
+details summary{cursor:pointer;font-weight:700}
+</style>
+</head>
+<body>
+<header>
+<h1><span class="m">Myers Diff</span> 演算法視覺化</h1>
+<p class="sub">Git 背後的 diff 核心就是 Eugene W. Myers 1986 年的 <strong>O(ND)</strong> 演算法（N、M 為兩份文字長度、D 為編輯距離）。
+它在「編輯圖（edit graph）」上逐層擴大 D：每一步向右＝刪除、向下＝插入、沿對角線免費滑行（snake）＝相同內容。
+本頁用<strong>真正的 Myers 演算法</strong>（保存每層 V 陣列再回溯）計算最短編輯腳本，並把每一層 D 的探索前鋒畫出來讓你逐步看。</p>
+</header>
+<main>
+<section class="card">
+<h2>1️⃣ 兩份文字</h2>
+<div class="row">
+<span>模式：</span>
+<button id="modeLine" class="on">逐行（line）</button>
+<button id="modeChar">逐字（char）</button>
+</div>
+<div class="row" id="presets" role="group" aria-label="範例"></div>
+<label for="textA">原文 A</label>
+<textarea id="textA" spellcheck="false"></textarea>
+<label for="textB">新文 B</label>
+<textarea id="textB" spellcheck="false"></textarea>
+<div class="row">
+<button id="computeBtn" class="primary">▶ 計算 Diff</button>
+<span class="mut">輸入變更時也會自動重算。</span>
+</div>
+<div class="stats" id="stats"></div>
+</section>
+
+<section class="card">
+<h2>2️⃣ 編輯圖（Edit Graph）逐步探索</h2>
+<canvas id="graph" width="640" height="520" aria-label="Myers 編輯圖"></canvas>
+<div class="row">
+<button id="prevBtn">⏮ 上一層</button>
+<button id="playBtn" class="primary">▶ 播放</button>
+<button id="nextBtn">下一層 ⏭</button>
+<input type="range" id="dSlider" min="0" max="0" value="0" aria-label="D 層級">
+<strong id="dLabel">D = 0</strong>
+</div>
+<p class="legend">
+<span><i class="sw" style="background:#1d5fae"></i>本層前鋒（frontier）</span>
+<span><i class="sw" style="background:#b9c9dd"></i>先前層</span>
+<span><i class="sw" style="background:#1a7f37"></i>最短路徑（回溯結果）</span>
+<span><i class="sw" style="background:#e3ddcf"></i>可滑行的對角線（相同 token）</span>
+</p>
+<p class="mut" id="stepInfo"></p>
+<details>
+<summary>怎麼讀這張圖？</summary>
+<ul>
+<li>橫軸 x＝A 的進度（向右走一格＝<strong>刪除</strong> A 的一個 token），縱軸 y＝B 的進度（向下走一格＝<strong>插入</strong> B 的一個 token）。</li>
+<li>當 A[x] 與 B[y] 相同時可以沿對角線免費前進，稱為 <strong>snake</strong>；圖中淺色斜線就是所有可滑行的位置。</li>
+<li>對角線編號 <code>k = x − y</code>。演算法對 D = 0, 1, 2, … 逐層嘗試：在每條 k 上記錄能到達的最遠 x（V 陣列），
+從 k−1 向右或從 k+1 向下取較遠者，再盡量滑行 snake。</li>
+<li>第一次碰到右下角 (N, M) 的 D 就是<strong>編輯距離</strong>（最少插入＋刪除數）；沿保存的 V 陣列回溯即可還原一條最短編輯腳本（綠線）。</li>
+<li>複雜度 O(ND)：兩份文字越相似（D 越小）越快；最壞情況 D = N+M 時為 O((N+M)²)。本頁保存全部 V 快照供回溯與視覺化，記憶體 O(D²)，
+這是教學簡化——正式實作（如 Git）會用線性空間的 divide-and-conquer 變體。</li>
+</ul>
+</details>
+</section>
+
+<section class="card wide">
+<h2>3️⃣ Unified Diff 結果</h2>
+<div class="diffbox"><pre id="unified"></pre></div>
+<p class="mut" id="scriptInfo"></p>
+</section>
+</main>
+<footer>
+<p><strong>免責聲明：</strong>本網站為非營利之教育與資訊用途，Myers 演算法實作與視覺化僅供學習參考；
+超大文字（數千 token 以上）時圖形標籤會省略、動畫仍可播放，但效能與記憶體用量會隨編輯距離平方成長，請斟酌輸入大小。</p>
+</footer>
+
+<script>
+"use strict";
+/* ================= Myers O(ND) 演算法 =================
+   diff(a,b)：a、b 可為 token 陣列，或字串（視為逐字 token）。
+   回傳編輯腳本：[{type:"equal"|"delete"|"insert", aIndex, bIndex, value}]
+   其中 delete 的 bIndex 為當下 B 位置、insert 的 aIndex 為當下 A 位置。 */
+function toTokens(x){return typeof x==="string"?[...x]:Array.from(x);}
+function myers(a,b){
+  const A=toTokens(a),B=toTokens(b),N=A.length,M=B.length;
+  const max=N+M,offset=max;
+  const v=new Array(2*max+1).fill(0);
+  const trace=[];        // trace[d] = 第 d 層開始前的 V 快照（供回溯）
+  const frontiers=[];    // frontiers[d] = 第 d 層每條 k 的線段（供視覺化）
+  let D=0,found=false;
+  if(max===0){frontiers.push([]);}
+  outer:
+  for(let d=0;d<=max;d++){
+    trace.push(v.slice());
+    const segs=[];
+    for(let k=-d;k<=d;k+=2){
+      let x;
+      if(k===-d||(k!==d&&v[k-1+offset]<v[k+1+offset]))x=v[k+1+offset]; // 向下（插入）
+      else x=v[k-1+offset]+1;                                            // 向右（刪除）
+      let y=x-k;
+      const midX=x,midY=y;
+      while(x<N&&y<M&&A[x]===B[y]){x++;y++;}                             // snake
+      v[k+offset]=x;
+      segs.push({k,midX,midY,x,y});
+      if(x>=N&&y>=M){D=d;found=true;frontiers.push(segs);break outer;}
+    }
+    frontiers.push(segs);
+  }
+  // 回溯：由 (N,M) 沿 trace 往回走
+  const script=[];let x=N,y=M;
+  for(let d=D;d>0;d--){
+    const vd=trace[d],k=x-y;
+    let prevK;
+    if(k===-d||(k!==d&&vd[k-1+offset]<vd[k+1+offset]))prevK=k+1;
+    else prevK=k-1;
+    const prevX=vd[prevK+offset],prevY=prevX-prevK;
+    while(x>prevX&&y>prevY){
+      script.push({type:"equal",aIndex:x-1,bIndex:y-1,value:A[x-1]});x--;y--;
+    }
+    if(x===prevX){script.push({type:"insert",aIndex:x,bIndex:y-1,value:B[y-1]});y--;}
+    else{script.push({type:"delete",aIndex:x-1,bIndex:y,value:A[x-1]});x--;}
+  }
+  while(x>0&&y>0){script.push({type:"equal",aIndex:x-1,bIndex:y-1,value:A[x-1]});x--;y--;}
+  script.reverse();
+  return{distance:D,script,frontiers,N,M,A,B};
+}
+function diff(a,b){return myers(a,b).script;}
+function editDistance(a,b){return myers(a,b).distance;}
+function splitLines(t){
+  const s=String(t).replace(/\r\n?/g,"\n");
+  if(s==="")return[];
+  const lines=s.split("\n");
+  if(lines[lines.length-1]==="")lines.pop(); // 結尾換行不算多一行
+  return lines;
+}
+function diffLines(textA,textB){return diff(splitLines(textA),splitLines(textB));}
+function diffChars(textA,textB){return diff(String(textA),String(textB));}
+function unifiedDiff(textA,textB,mode){
+  const A=mode==="char"?[...String(textA)]:splitLines(textA);
+  const B=mode==="char"?[...String(textB)]:splitLines(textB);
+  const{script}=myers(A,B);
+  const sep=mode==="char"?"":"\n";
+  const body=script.map(op=>
+    (op.type==="equal"?" ":op.type==="delete"?"-":"+")+op.value).join(sep);
+  const header="--- A\n+++ B\n@@ -"+(A.length?1:0)+","+A.length+
+               " +"+(B.length?1:0)+","+B.length+" @@";
+  return header+(body?(mode==="char"?"\n":"\n")+body:"");
+}
+
+const PRESETS=[
+{id:"code",label:"💻 程式碼修改",mode:"line",
+ a:"function greet(name) {\n  console.log('hello ' + name);\n  return true;\n}\n\ngreet('world');",
+ b:"function greet(name, loud) {\n  const msg = 'hello ' + name;\n  console.log(loud ? msg.toUpperCase() : msg);\n  return msg;\n}\n\ngreet('world', true);"},
+{id:"poem",label:"📜 詩句改寫",mode:"line",
+ a:"床前明月光\n疑是地上霜\n舉頭望明月\n低頭思故鄉",
+ b:"床前明月光\n疑是地上霜\n舉頭望山月\n低頭思故鄉\n—— 李白《靜夜思》"},
+{id:"word",label:"🔤 單字逐字",mode:"char",
+ a:"kitten",b:"sitting"},
+{id:"abc",label:"🧪 經典範例 ABCABBA",mode:"char",
+ a:"ABCABBA",b:"CBABAC"},
+{id:"todo",label:"✅ 待辦清單",mode:"line",
+ a:"買牛奶\n寫報告\n運動 30 分鐘\n回覆 email\n訂機票",
+ b:"買牛奶\n買雞蛋\n寫報告\n回覆 email\n訂機票\n訂飯店"}
+];
+
+/* ================= UI ================= */
+const $=id=>document.getElementById(id);
+let mode="line",result=null,currentD=0,playTimer=null;
+function compute(){
+  const a=$("textA").value,b=$("textB").value;
+  const A=mode==="char"?[...a]:splitLines(a);
+  const B=mode==="char"?[...b]:splitLines(b);
+  result=myers(A,B);
+  currentD=result.distance;
+  const slider=$("dSlider");slider.max=result.distance;slider.value=currentD;
+  renderStats();renderUnified();draw();
+}
+function renderStats(){
+  const{script,distance,N,M}=result;
+  const ins=script.filter(o=>o.type==="insert").length;
+  const del=script.filter(o=>o.type==="delete").length;
+  const eq=script.filter(o=>o.type==="equal").length;
+  const sim=(N+M)===0?100:Math.round(200*eq/(N+M));
+  $("stats").innerHTML=
+    [["編輯距離 D",distance],["插入 +",ins],["刪除 −",del],
+     ["相同 =",eq],["相似度",sim+"%"],
+     ["A / B 長度",N+" / "+M]]
+    .map(([k,v])=>'<div class="stat"><b>'+v+'</b><span>'+k+'</span></div>').join("");
+  $("scriptInfo").textContent="編輯腳本共 "+script.length+" 步（"+eq+" 相同、"+del+
+    " 刪除、"+ins+" 插入）；D = 插入 + 刪除 = "+distance+"，為可證明的最少編輯數。"+
+    (mode==="char"?"逐字模式下 unified diff 每字一行僅為對照格式，實務上逐字 diff 通常以行內著色呈現。":"");
+}
+function renderUnified(){
+  const pre=$("unified");pre.innerHTML="";
+  const add=(cls,text)=>{const s=document.createElement("span");
+    s.className="ln "+cls;s.textContent=text;pre.appendChild(s);};
+  add("hdr","--- A");add("hdr","+++ B");
+  add("hdr","@@ -"+(result.N?1:0)+","+result.N+" +"+(result.M?1:0)+","+result.M+" @@");
+  if(result.script.length===0){add("ctx","（兩邊皆為空）");return;}
+  for(const op of result.script){
+    if(op.type==="equal")add("ctx"," "+op.value);
+    else if(op.type==="delete")add("del","-"+op.value);
+    else add("add","+"+op.value);
+  }
+}
+function draw(){
+  $("dLabel").textContent="D = "+currentD+" / "+result.distance;
+  $("dSlider").value=currentD;
+  const segs=result.frontiers[currentD]||[];
+  $("stepInfo").textContent=currentD===result.distance
+    ?"第 D="+currentD+" 層的前鋒首次抵達右下角 ("+result.N+", "+result.M+")，故編輯距離為 "+result.distance+"；綠線為回溯得到的一條最短路徑。"
+    :"第 D="+currentD+" 層：共探索 "+segs.length+" 條對角線 k（"+segs.map(s=>"k="+s.k).join("、")+"），尚未抵達右下角，繼續擴大 D。";
+  const cv=$("graph");let ctx=null;
+  try{ctx=cv.getContext("2d");}catch(e){ctx=null;}
+  if(!ctx)return;
+  const{N,M,A,B,frontiers,script}=result;
+  const W=cv.width,H=cv.height,padL=44,padT=34,padR=16,padB=30;
+  const gw=W-padL-padR,gh=H-padT-padB;
+  const sx=N===0?gw:gw/N, sy=M===0?gh:gh/M;
+  const X=x=>padL+x*sx, Y=y=>padT+y*sy;
+  ctx.clearRect(0,0,W,H);
+  // 格線
+  ctx.strokeStyle="#eee4cd";ctx.lineWidth=1;ctx.beginPath();
+  for(let x=0;x<=N;x++){ctx.moveTo(X(x),Y(0));ctx.lineTo(X(x),Y(M));}
+  for(let y=0;y<=M;y++){ctx.moveTo(X(0),Y(y));ctx.lineTo(X(N),Y(y));}
+  ctx.stroke();
+  // 可滑行對角線
+  ctx.strokeStyle="#d8cfb4";ctx.lineWidth=Math.max(1,Math.min(3,sx/4));ctx.beginPath();
+  for(let x=0;x<N;x++)for(let y=0;y<M;y++)
+    if(A[x]===B[y]){ctx.moveTo(X(x),Y(y));ctx.lineTo(X(x+1),Y(y+1));}
+  ctx.stroke();
+  // 軸標籤（token 太多時省略）
+  ctx.fillStyle="#6f675a";ctx.font="11px ui-monospace,monospace";ctx.textAlign="center";
+  if(N<=40)for(let x=0;x<N;x++){
+    const t=String(A[x]);ctx.fillText(t.length>4?t.slice(0,3)+"…":t,X(x)+sx/2,padT-8);}
+  ctx.textAlign="right";
+  if(M<=40)for(let y=0;y<M;y++){
+    const t=String(B[y]);ctx.fillText(t.length>4?t.slice(0,3)+"…":t,padL-6,Y(y)+sy/2+4);}
+  ctx.textAlign="left";ctx.fillStyle="#26221a";ctx.font="bold 12px sans-serif";
+  ctx.fillText("A →（向右＝刪除）",padL,16);
+  ctx.save();ctx.translate(14,padT+gh/2);ctx.rotate(-Math.PI/2);
+  ctx.textAlign="center";ctx.fillText("B ↓（向下＝插入）",0,0);ctx.restore();
+  // 各層前鋒：先前層淡色、本層深藍（極端 k 的前鋒可能超出格線，裁切顯示）
+  ctx.save();ctx.beginPath();ctx.rect(X(0),Y(0),gw,gh);ctx.clip();
+  for(let d=0;d<=currentD;d++){
+    const isCur=d===currentD;
+    ctx.strokeStyle=isCur?"#1d5fae":"#b9c9dd";
+    ctx.lineWidth=isCur?3:2;ctx.lineCap="round";
+    for(const s of frontiers[d]||[]){
+      // 由上一層位置到 (midX,midY) 的一步，再 snake 到 (x,y)
+      ctx.beginPath();
+      // 一步的起點：向右來 (midX-1,midY) 或向下 (midX,midY-1)；d=0 無此步
+      if(d>0){
+        // 判斷方向：若 midX>0 且此步為向右，起點在左；否則在上。
+        // 以 k 與前一層關係無法在此區分，改用：起點取 (midX-1,midY) 若該點在 d-1 層 k-1 前鋒的 snake 範圍內，否則 (midX,midY-1)
+        const prev=frontiers[d-1]||[];
+        const fromLeft=prev.some(p=>p.k===s.k-1&&p.x===s.midX-1&&p.y===s.midY);
+        if(fromLeft)ctx.moveTo(X(s.midX-1),Y(s.midY));else ctx.moveTo(X(s.midX),Y(s.midY-1));
+        ctx.lineTo(X(s.midX),Y(s.midY));
+      }else ctx.moveTo(X(0),Y(0));
+      ctx.lineTo(X(s.x),Y(s.y));ctx.stroke();
+      if(isCur){ctx.fillStyle="#1d5fae";ctx.beginPath();
+        ctx.arc(X(s.x),Y(s.y),3.5,0,7);ctx.fill();}
+    }
+  }
+  // 最短路徑（只在最後一層顯示，避免劇透）
+  if(currentD===result.distance){
+    ctx.strokeStyle="#1a7f37";ctx.lineWidth=3.5;ctx.lineJoin="round";
+    ctx.beginPath();ctx.moveTo(X(0),Y(0));
+    let x=0,y=0;
+    for(const op of script){
+      if(op.type==="equal"){x++;y++;}
+      else if(op.type==="delete")x++;
+      else y++;
+      ctx.lineTo(X(x),Y(y));
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+  // 起訖點
+  ctx.fillStyle="#26221a";ctx.beginPath();ctx.arc(X(0),Y(0),4,0,7);ctx.fill();
+  ctx.fillStyle="#c0392b";ctx.beginPath();ctx.arc(X(N),Y(M),4.5,0,7);ctx.fill();
+}
+function setD(d){
+  currentD=Math.max(0,Math.min(result.distance,d));draw();
+}
+function stopPlay(){if(playTimer){clearInterval(playTimer);playTimer=null;$("playBtn").textContent="▶ 播放";}}
+$("prevBtn").addEventListener("click",()=>{stopPlay();setD(currentD-1);});
+$("nextBtn").addEventListener("click",()=>{stopPlay();setD(currentD+1);});
+$("dSlider").addEventListener("input",e=>{stopPlay();setD(parseInt(e.target.value,10));});
+$("playBtn").addEventListener("click",()=>{
+  if(playTimer){stopPlay();return;}
+  if(currentD>=result.distance)setD(0);
+  $("playBtn").textContent="⏸ 暫停";
+  playTimer=setInterval(()=>{
+    if(currentD>=result.distance){stopPlay();return;}
+    setD(currentD+1);
+  },700);
+});
+function setMode(m){
+  mode=m;
+  $("modeLine").classList.toggle("on",m==="line");
+  $("modeChar").classList.toggle("on",m==="char");
+  compute();
+}
+$("modeLine").addEventListener("click",()=>setMode("line"));
+$("modeChar").addEventListener("click",()=>setMode("char"));
+$("computeBtn").addEventListener("click",compute);
+let debounce=null;
+for(const id of["textA","textB"])
+  $(id).addEventListener("input",()=>{clearTimeout(debounce);debounce=setTimeout(compute,250);});
+for(const p of PRESETS){
+  const b=document.createElement("button");b.textContent=p.label;b.dataset.preset=p.id;
+  b.addEventListener("click",()=>{
+    $("textA").value=p.a;$("textB").value=p.b;setMode(p.mode);
+  });
+  $("presets").appendChild(b);
+}
+$("textA").value=PRESETS[0].a;$("textB").value=PRESETS[0].b;
+compute();
+
+window.__app={diff,myers,editDistance,diffLines,diffChars,unifiedDiff,splitLines,presets:PRESETS};
+</script>
+</body>
+</html>
